@@ -55,6 +55,12 @@ def test_four_quadrants():
     }
 
 
+def test_window_2_comes_from_e8_when_60_disagrees():
+    # On the monitor, E8 = 4B72 put HDMI-2 in the right half while 60 still read 1111.
+    state = u.state_from(0x24, 0x1111, 0x4B72)
+    assert state.inputs == (HDMI1, HDMI2)
+
+
 def test_unknown_layout_keeps_all_inputs():
     state = u.state_from(0x99, 0x110F, 0x4B71)
     assert state.layout is None

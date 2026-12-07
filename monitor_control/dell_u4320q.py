@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Layouts and window inputs of the Dell U4320Q, decoded from its Dell-only VCP codes.
 
-E9 selects the layout. 60 holds the inputs of windows 1 and 2; E8 packs windows 2, 3 and 4.
+E9 selects the layout. The low byte of 60 is window 1's input; E8 packs windows 2, 3 and 4.
 """
 
 import subprocess
@@ -12,7 +12,7 @@ from . import ddc
 MODEL = "DELL U4320Q"
 
 LAYOUT = 0xE9
-INPUTS_1_2 = 0x60
+INPUT_1 = 0x60
 INPUTS_2_3_4 = 0xE8
 
 # In the order the input drop-downs list them.
@@ -64,7 +64,10 @@ def input_name(code: int) -> str:
 
 
 def split_60(value: int) -> tuple[int, int]:
-    """Return the inputs of windows 1 and 2: the low byte, then the high byte."""
+    """Return the low byte, window 1's input, and the high byte.
+
+    The high byte ignores writes and stops matching window 2 once window 2 changes through E8.
+    """
     return value & 0xFF, value >> 8 & 0xFF
 
 
@@ -76,16 +79,16 @@ def split_e8(value: int) -> tuple[int, int, int]:
 def state_from(e9: int, v60: int, e8: int) -> State:
     """Decode the layout and the input of each window it shows; an unknown layout keeps all four inputs."""
     layout = layout_for(e9)
-    window_1, window_2 = split_60(v60)
-    _, window_3, window_4 = split_e8(e8)
+    window_1, _ = split_60(v60)
+    window_2, window_3, window_4 = split_e8(e8)
     inputs = (window_1, window_2, window_3, window_4)
     count = len(layout.windows) if layout else len(inputs)
     return State(layout_code=e9, layout=layout, inputs=inputs[:count])
 
 
 def read_state(bus: int, run: ddc.Runner = subprocess.run) -> State:
-    values = {code: ddc.read(bus, code, run) for code in (LAYOUT, INPUTS_1_2, INPUTS_2_3_4)}
+    values = {code: ddc.read(bus, code, run) for code in (LAYOUT, INPUT_1, INPUTS_2_3_4)}
     missing = [f"{code:02X}" for code, value in values.items() if value is None]
     if missing:
         raise ddc.DdcError(f"the monitor on bus {bus} doesn't support VCP {', '.join(missing)}")
-    return state_from(values[LAYOUT].current, values[INPUTS_1_2].current, values[INPUTS_2_3_4].current)
+    return state_from(values[LAYOUT].current, values[INPUT_1].current, values[INPUTS_2_3_4].current)
