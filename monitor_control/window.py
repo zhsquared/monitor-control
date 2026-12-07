@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The Monitor Control window: the connected monitors and their brightness and contrast."""
+"""The Monitor Control window: the connected monitors, their brightness and contrast, and the U4320Q's layout."""
 
 import logging
 
@@ -10,6 +10,8 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
 
 from . import ddc  # noqa: E402
+from . import dell_u4320q as u4320q  # noqa: E402
+from .layout_tiles import LayoutTile  # noqa: E402
 from .worker import Worker  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -48,8 +50,22 @@ class LevelRow(Adw.ActionRow):
             self._adjustment.set_value(value.current)
 
 
-def _read_levels(bus: int) -> tuple[ddc.VcpValue | None, ddc.VcpValue | None]:
+Levels = tuple[ddc.VcpValue | None, ddc.VcpValue | None]
+
+
+def _read_levels(bus: int) -> Levels:
     return ddc.read(bus, BRIGHTNESS), ddc.read(bus, CONTRAST)
+
+
+def _read_display(display: ddc.Display) -> tuple[Levels, u4320q.State | None]:
+    state = u4320q.read_state(display.bus) if display.model == u4320q.MODEL else None
+    return _read_levels(display.bus), state
+
+
+def _apply(bus: int, writes: list[tuple[int, int]]) -> tuple[Levels, u4320q.State]:
+    state = u4320q.apply(bus, writes)
+    # Brightness and contrast follow window 1's input, so they are read again after every change.
+    return _read_levels(bus), state
 
 
 class MonitorWindow(Adw.ApplicationWindow):
@@ -58,12 +74,17 @@ class MonitorWindow(Adw.ApplicationWindow):
         self._worker = Worker()
         self._displays: list[ddc.Display] = []
         self._current: ddc.Display | None = None
+        self._state: u4320q.State | None = None
         self._rescan_source = 0
+        # True while controls are set from a read, so their signals don't write back to the monitor.
+        self._syncing = False
 
         self._picker = Gtk.DropDown(model=Gtk.StringList(), visible=False)
         self._picker_handler = self._picker.connect("notify::selected", self._on_pick)
+        self._busy = Gtk.Spinner(visible=False)
         header = Adw.HeaderBar()
         header.pack_start(self._picker)
+        header.pack_end(self._busy)
 
         self._banner = Adw.Banner(button_label="Try again")
         self._banner.connect("button-clicked", lambda _banner: self.rescan())
@@ -103,8 +124,44 @@ class MonitorWindow(Adw.ApplicationWindow):
         picture.add(self._brightness)
         picture.add(self._contrast)
         page = Adw.PreferencesPage()
+        page.add(self._layout_group_widget())
         page.add(picture)
         return page
+
+    def _layout_group_widget(self) -> Adw.PreferencesGroup:
+        tiles = Gtk.FlowBox(
+            selection_mode=Gtk.SelectionMode.NONE,
+            homogeneous=True,
+            min_children_per_line=2,
+            max_children_per_line=4,
+            column_spacing=6,
+            row_spacing=6,
+        )
+        self._layout_buttons: dict[int, Gtk.ToggleButton] = {}
+        first = None
+        for layout in u4320q.LAYOUTS:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_top=4, margin_bottom=4)
+            box.append(LayoutTile(layout.code))
+            box.append(
+                Gtk.Label(
+                    label=layout.name,
+                    wrap=True,
+                    justify=Gtk.Justification.CENTER,
+                    max_width_chars=14,
+                    css_classes=["caption"],
+                )
+            )
+            button = Gtk.ToggleButton(child=box)
+            if first is None:
+                first = button
+            else:
+                button.set_group(first)
+            button.connect("toggled", self._on_layout_toggled, layout.code)
+            tiles.append(button)
+            self._layout_buttons[layout.code] = button
+        self._layout_group = Adw.PreferencesGroup(title="Layout", visible=False)
+        self._layout_group.add(tiles)
+        return self._layout_group
 
     def rescan(self) -> None:
         self._banner.set_revealed(False)
@@ -138,19 +195,66 @@ class MonitorWindow(Adw.ApplicationWindow):
     def _show(self, display: ddc.Display) -> None:
         self._current = display
         self._worker.submit(
-            _read_levels,
-            display.bus,
-            on_done=lambda levels: self._on_levels(display, levels),
+            _read_display,
+            display,
+            on_done=lambda result: self._on_read(display, result),
             on_error=self._on_error,
         )
 
-    def _on_levels(self, display: ddc.Display, levels) -> None:
+    def _on_read(self, display: ddc.Display, result: tuple[Levels, u4320q.State | None]) -> None:
         if display != self._current:
             return
-        brightness, contrast = levels
+        (brightness, contrast), state = result
         self._brightness.show_value(brightness)
         self._contrast.show_value(contrast)
+        self._show_state(state)
         self._stack.set_visible_child_name("monitor")
+
+    def _show_state(self, state: u4320q.State | None) -> None:
+        """Sets the Dell controls from a state read from the monitor; hides them for other monitors."""
+        self._state = state
+        self._layout_group.set_visible(state is not None)
+        if state is None:
+            return
+        self._syncing = True
+        try:
+            for code, button in self._layout_buttons.items():
+                button.set_active(code == state.layout_code)
+        finally:
+            self._syncing = False
+
+    def _on_layout_toggled(self, button: Gtk.ToggleButton, code: int) -> None:
+        if self._syncing or not button.get_active():
+            return
+        self._apply_writes([(u4320q.LAYOUT, code)])
+
+    def _apply_writes(self, writes: list[tuple[int, int]]) -> None:
+        display = self._current
+        if display is None:
+            return
+        self._set_busy(True)
+        self._worker.submit(
+            _apply,
+            display.bus,
+            writes,
+            on_done=lambda result: self._on_applied(display, result),
+            on_error=self._on_apply_error,
+        )
+
+    def _on_applied(self, display: ddc.Display, result: tuple[Levels, u4320q.State]) -> None:
+        self._set_busy(False)
+        self._on_read(display, result)
+
+    def _on_apply_error(self, error: Exception) -> None:
+        self._set_busy(False)
+        # Put the controls back to the last state read, since the click already moved them.
+        self._show_state(self._state)
+        self._on_error(error)
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy.set_visible(busy)
+        self._busy.set_spinning(busy)
+        self._layout_group.set_sensitive(not busy)
 
     def _write(self, code: int, value: int) -> None:
         if self._current is None:
