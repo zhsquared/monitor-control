@@ -136,3 +136,55 @@ def test_write_failure_is_an_error():
 def test_write_without_monitor():
     with pytest.raises(ddc.DdcError, match="No monitor detected"):
         ddc.write(13, 0x10, 20, FakeRun(stdout=NO_MONITOR, returncode=1))
+
+
+RAW_E9 = "Raw value: opcode=0xe9, mh=0x00, ml=0xff, sh=0x00, sl=0x24, max_val=255 (0x00ff), cur_val=36 (0x0024)\n"
+
+
+class Outputs:
+    """Stands in for subprocess.run, answering each call with the next output in a list."""
+
+    def __init__(self, *outputs):
+        self.outputs = list(outputs)
+        self.calls = 0
+
+    def __call__(self, args, **kwargs):
+        self.calls += 1
+        return subprocess.CompletedProcess(args, 0, self.outputs.pop(0), "")
+
+
+class FakeTime:
+    def __init__(self):
+        self.now = 0.0
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def wait(run, timeout_s=30):
+    time = FakeTime()
+    return ddc.wait_for_answer(13, 0xE9, timeout_s, run, sleep=time.sleep, clock=time.clock), time.now
+
+
+def test_wait_for_answer_at_once():
+    value, waited = wait(Outputs(RAW_E9))
+    assert (value.current, waited) == (0x24, 0)
+
+
+def test_wait_for_answer_after_silent_reads():
+    run = Outputs(NO_MONITOR, NO_MONITOR, NO_MONITOR, RAW_E9)
+    value, waited = wait(run)
+    assert (value.current, waited, run.calls) == (0x24, 3, 4)
+
+
+def test_wait_for_answer_gives_up():
+    with pytest.raises(ddc.DdcError, match=r"didn't answer within 3 s \(No monitor detected"):
+        wait(Outputs(*[NO_MONITOR] * 5), timeout_s=3)
+
+
+def test_wait_for_answer_on_an_unsupported_code():
+    with pytest.raises(ddc.DdcError, match="doesn't support VCP E9"):
+        wait(Outputs(UNSUPPORTED))

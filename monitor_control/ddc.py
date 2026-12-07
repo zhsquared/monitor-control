@@ -3,6 +3,7 @@
 
 import re
 import subprocess
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -127,3 +128,30 @@ def write(bus: int, code: int, value: int, run: Runner = subprocess.run) -> None
         raise DdcError(_last_line(output))
     if returncode != 0:
         raise DdcError(f"setting VCP {code:02X} to 0x{value:X} failed: {_last_line(output)}")
+
+
+def wait_for_answer(
+    bus: int,
+    code: int,
+    timeout_s: float = 30,
+    run: Runner = subprocess.run,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> VcpValue:
+    """Reads `code` once a second until the monitor answers; raises DdcError after `timeout_s`.
+
+    The U4320Q stops answering for a few seconds while it applies a layout or input change.
+    """
+    deadline = clock() + timeout_s
+    while True:
+        try:
+            value = read(bus, code, run)
+        except DdcError as e:
+            silence = e
+        else:
+            if value is None:
+                raise DdcError(f"the monitor on bus {bus} doesn't support VCP {code:02X}")
+            return value
+        if clock() >= deadline:
+            raise DdcError(f"the monitor on bus {bus} didn't answer within {timeout_s:g} s ({silence})")
+        sleep(1)
