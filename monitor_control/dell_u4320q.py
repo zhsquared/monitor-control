@@ -19,9 +19,11 @@ LAYOUT = 0xE9
 INPUT_1 = 0x60
 INPUTS_2_3_4 = 0xE8
 
-# Commands written to E9; afterward E9 reads back the PIP layout, not the command.
-PIP_TOGGLE_SIZE = 0x01
-PIP_NEXT_CORNER = 0x02  # moves the PIP window one corner clockwise
+PIP_SMALL = 0x21
+PIP_LARGE = 0x22
+# A command written to E9: it moves the PIP window one corner clockwise, and E9 then reads back
+# the PIP layout. No code reports the corner.
+PIP_NEXT_CORNER = 0x02
 
 # Where each window's 5-bit input code sits in E8.
 _E8_SHIFT = {2: 0, 3: 5, 4: 10}

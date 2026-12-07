@@ -18,6 +18,7 @@ log = logging.getLogger(__name__)
 
 BRIGHTNESS = 0x10
 CONTRAST = 0x12
+INPUT_CODES = list(u4320q.INPUT_NAMES)
 # A monitor that was just plugged in or switched can take a few seconds to answer DDC/CI.
 RESCAN_DELAY_S = 5
 DOCK_HINT = "If it is connected through a dock, unplug and replug the dock's USB-C cable."
@@ -123,10 +124,27 @@ class MonitorWindow(Adw.ApplicationWindow):
         picture = Adw.PreferencesGroup(title="Picture")
         picture.add(self._brightness)
         picture.add(self._contrast)
+        self._inputs_group = Adw.PreferencesGroup(title="Inputs", visible=False)
+        self._input_rows: list[Adw.ComboRow] = []
+        self._input_rows_layout: int | None = None
         page = Adw.PreferencesPage()
         page.add(self._layout_group_widget())
+        page.add(self._inputs_group)
+        page.add(self._pip_group_widget())
         page.add(picture)
         return page
+
+    def _pip_group_widget(self) -> Adw.PreferencesGroup:
+        self._large_pip = Adw.SwitchRow(title="Large window")
+        self._large_pip.connect("notify::active", self._on_pip_size)
+        move = Gtk.Button(label="Move", valign=Gtk.Align.CENTER)
+        move.connect("clicked", lambda _button: self._apply_writes([(u4320q.LAYOUT, u4320q.PIP_NEXT_CORNER)]))
+        corner = Adw.ActionRow(title="Move to next corner", subtitle="Clockwise; the monitor doesn't report the corner")
+        corner.add_suffix(move)
+        self._pip_group = Adw.PreferencesGroup(title="Picture-in-picture", visible=False)
+        self._pip_group.add(self._large_pip)
+        self._pip_group.add(corner)
+        return self._pip_group
 
     def _layout_group_widget(self) -> Adw.PreferencesGroup:
         tiles = Gtk.FlowBox(
@@ -213,20 +231,51 @@ class MonitorWindow(Adw.ApplicationWindow):
     def _show_state(self, state: u4320q.State | None) -> None:
         """Sets the Dell controls from a state read from the monitor; hides them for other monitors."""
         self._state = state
+        layout = state.layout if state else None
         self._layout_group.set_visible(state is not None)
+        self._inputs_group.set_visible(layout is not None)
+        self._pip_group.set_visible(state is not None and state.layout_code in (u4320q.PIP_SMALL, u4320q.PIP_LARGE))
         if state is None:
             return
         self._syncing = True
         try:
             for code, button in self._layout_buttons.items():
                 button.set_active(code == state.layout_code)
+            if layout is not None and layout.code != self._input_rows_layout:
+                self._rebuild_input_rows(layout)
+            for row, code in zip(self._input_rows, state.inputs):
+                row.set_selected(INPUT_CODES.index(code) if code in INPUT_CODES else Gtk.INVALID_LIST_POSITION)
+            self._large_pip.set_active(state.layout_code == u4320q.PIP_LARGE)
         finally:
             self._syncing = False
+
+    def _rebuild_input_rows(self, layout: u4320q.Layout) -> None:
+        for row in self._input_rows:
+            self._inputs_group.remove(row)
+        names = Gtk.StringList.new(list(u4320q.INPUT_NAMES.values()))
+        self._input_rows = []
+        for window, label in enumerate(layout.windows, start=1):
+            row = Adw.ComboRow(title=label, model=names)
+            row.connect("notify::selected", self._on_input_selected, window)
+            self._inputs_group.add(row)
+            self._input_rows.append(row)
+        self._input_rows_layout = layout.code
 
     def _on_layout_toggled(self, button: Gtk.ToggleButton, code: int) -> None:
         if self._syncing or not button.get_active():
             return
         self._apply_writes([(u4320q.LAYOUT, code)])
+
+    def _on_input_selected(self, row: Adw.ComboRow, _pspec, window: int) -> None:
+        index = row.get_selected()
+        if self._syncing or self._state is None or index >= len(INPUT_CODES):
+            return
+        self._apply_writes(u4320q.input_writes(self._state, window, INPUT_CODES[index]))
+
+    def _on_pip_size(self, row: Adw.SwitchRow, _pspec) -> None:
+        if self._syncing:
+            return
+        self._apply_writes([(u4320q.LAYOUT, u4320q.PIP_LARGE if row.get_active() else u4320q.PIP_SMALL)])
 
     def _apply_writes(self, writes: list[tuple[int, int]]) -> None:
         display = self._current
@@ -254,7 +303,8 @@ class MonitorWindow(Adw.ApplicationWindow):
     def _set_busy(self, busy: bool) -> None:
         self._busy.set_visible(busy)
         self._busy.set_spinning(busy)
-        self._layout_group.set_sensitive(not busy)
+        for group in (self._layout_group, self._inputs_group, self._pip_group):
+            group.set_sensitive(not busy)
 
     def _write(self, code: int, value: int) -> None:
         if self._current is None:
