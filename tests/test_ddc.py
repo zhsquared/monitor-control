@@ -37,15 +37,15 @@ NO_MONITOR = "No monitor detected on bus /dev/i2c-13\n"
 class FakeRun:
     """Stands in for subprocess.run and records the command it was given."""
 
-    def __init__(self, stdout="", stderr="", error=None):
-        self.stdout, self.stderr, self.error = stdout, stderr, error
+    def __init__(self, stdout="", stderr="", error=None, returncode=0):
+        self.stdout, self.stderr, self.error, self.returncode = stdout, stderr, error, returncode
         self.args = None
 
     def __call__(self, args, **kwargs):
         self.args = args
         if self.error:
             raise self.error
-        return subprocess.CompletedProcess(args, 0, self.stdout, self.stderr)
+        return subprocess.CompletedProcess(args, self.returncode, self.stdout, self.stderr)
 
 
 def test_parse_detect_skips_the_laptop_panel():
@@ -113,3 +113,26 @@ def test_missing_ddcutil():
 def test_ddcutil_timeout():
     with pytest.raises(ddc.DdcError, match="longer than"):
         ddc.read(13, 0x60, FakeRun(error=subprocess.TimeoutExpired("ddcutil", ddc.TIMEOUT_S)))
+
+
+def test_write_brightness():
+    run = FakeRun()
+    ddc.write(13, 0x10, 20, run)
+    assert run.args == ["ddcutil", "--bus", "13", "--noverify", "--maxtries", "1,3,3", "setvcp", "10", "0x14"]
+
+
+def test_write_two_bytes():
+    run = FakeRun()
+    ddc.write(13, 0x60, 0x110F, run)
+    assert run.args[-3:] == ["setvcp", "60", "0x110F"]
+
+
+def test_write_failure_is_an_error():
+    failed = "Setting value failed for feature e8, rc=DDCRC_RETRIES(-3007): maximum retries exceeded\n"
+    with pytest.raises(ddc.DdcError, match="setting VCP E8 to 0x4B71 failed: Setting value failed"):
+        ddc.write(13, 0xE8, 0x4B71, FakeRun(stdout=failed, returncode=1))
+
+
+def test_write_without_monitor():
+    with pytest.raises(ddc.DdcError, match="No monitor detected"):
+        ddc.write(13, 0x10, 20, FakeRun(stdout=NO_MONITOR, returncode=1))

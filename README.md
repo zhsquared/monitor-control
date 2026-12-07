@@ -2,12 +2,21 @@
 
 A window for Linux that controls a Dell U4320Q monitor the way Dell Display and Peripheral Manager does: pick a picture-by-picture or picture-in-picture layout, then the input for each window, plus brightness and contrast. It talks to the monitor through [ddcutil](https://www.ddcutil.com/).
 
-Status: early. The code reads the monitor's state; the window comes next.
+Status: early. The window shows each connected monitor's brightness and contrast; layouts and window inputs come next.
 
 ## Requirements
 
 - Python 3.12
+- PyGObject with GTK 4 and libadwaita 1.4 or later. On Ubuntu 24.04 they come from apt: `sudo apt install python3-gi gir1.2-adw-1`.
 - `ddcutil`, with access to the monitor's I2C bus. On Ubuntu: `sudo apt install ddcutil`.
+
+## Run
+
+```
+python3 -m monitor_control
+```
+
+The window looks for monitors that answer DDC/CI, and again a few seconds after a monitor is plugged in or unplugged. Moving a slider writes the new value to the monitor.
 
 ## Check the monitor
 

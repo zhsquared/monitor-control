@@ -81,7 +81,7 @@ def parse_detect(text: str) -> list[Display]:
 def parse_raw(text: str, code: int) -> VcpValue | None:
     """Parse `ddcutil getvcp <code> --verbose`; None means the monitor doesn't support the code."""
     if "No monitor detected" in text:
-        raise DdcError(text.strip().splitlines()[-1])
+        raise DdcError(_last_line(text))
     raw = _RAW.search(text)
     if raw:
         if int(raw["op"], 16) != code:
@@ -89,11 +89,14 @@ def parse_raw(text: str, code: int) -> VcpValue | None:
         return VcpValue(*(int(raw[k], 16) for k in ("mh", "ml", "sh", "sl")))
     if "Unsupported feature code" in text:
         return None
-    last = text.strip().splitlines()[-1] if text.strip() else "no output"
-    raise DdcError(f"VCP {code:02X}: {last}")
+    raise DdcError(f"VCP {code:02X}: {_last_line(text)}")
 
 
-def _ddcutil(args: list[str], run: Runner) -> str:
+def _last_line(text: str) -> str:
+    return text.strip().splitlines()[-1] if text.strip() else "no output"
+
+
+def _ddcutil(args: list[str], run: Runner) -> tuple[int, str]:
     try:
         result = run([DDCUTIL, *args], capture_output=True, text=True, check=False, timeout=TIMEOUT_S)
     except FileNotFoundError as e:
@@ -101,13 +104,26 @@ def _ddcutil(args: list[str], run: Runner) -> str:
     except subprocess.TimeoutExpired as e:
         raise DdcError(f"ddcutil {' '.join(args)} took longer than {TIMEOUT_S} s") from e
     # ddcutil prints some errors to stdout and some to stderr.
-    return result.stdout + result.stderr
+    return result.returncode, result.stdout + result.stderr
 
 
 def detect(run: Runner = subprocess.run) -> list[Display]:
-    return parse_detect(_ddcutil(["detect", "--brief"], run))
+    _, output = _ddcutil(["detect", "--brief"], run)
+    return parse_detect(output)
 
 
 def read(bus: int, code: int, run: Runner = subprocess.run) -> VcpValue | None:
     # One code per call: an unsupported code stops a getvcp call that lists several.
-    return parse_raw(_ddcutil(["--bus", str(bus), "getvcp", f"{code:02X}", "--verbose"], run), code)
+    _, output = _ddcutil(["--bus", str(bus), "getvcp", f"{code:02X}", "--verbose"], run)
+    return parse_raw(output, code)
+
+
+def write(bus: int, code: int, value: int, run: Runner = subprocess.run) -> None:
+    # The U4320Q goes quiet while it applies a change, so a retry or an immediate read-back
+    # only adds traffic; through a USB-C dock, that traffic has coincided with DDC/CI hanging.
+    args = ["--bus", str(bus), "--noverify", "--maxtries", "1,3,3", "setvcp", f"{code:02X}", f"0x{value:X}"]
+    returncode, output = _ddcutil(args, run)
+    if "No monitor detected" in output:
+        raise DdcError(_last_line(output))
+    if returncode != 0:
+        raise DdcError(f"setting VCP {code:02X} to 0x{value:X} failed: {_last_line(output)}")
