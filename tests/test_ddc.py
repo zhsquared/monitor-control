@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import subprocess
+
+import pytest
+
+from monitor_control import ddc
+
+# Recorded on a ThinkPad with its own panel and a Dell U4320Q, ddcutil 1.4.1.
+DETECT = """\
+Invalid display
+   I2C bus:          /dev/i2c-12
+   DRM connector:    card1-eDP-1
+   Monitor:          AUO::
+
+Display 1
+   I2C bus:          /dev/i2c-13
+   DRM connector:    card1-DP-1
+   Monitor:          DEL:DELL U4320Q:C3HXYG3
+"""
+
+RAW_60 = """\
+Getting data for non-table VCP code 0x60 - Input Source:
+Raw value: opcode=0x60, mh=0x00, ml=0x0e, sh=0x11, sl=0x0f, max_val=14 (0x000e), cur_val=4367 (0x110f)
+VCP code 0x60 (Input Source                  ): DisplayPort-1 (sl=0x0f)
+"""
+
+RAW_E8 = """\
+Getting data for non-table VCP code 0xe8 - Manufacturer Specific:
+Raw value: opcode=0xe8, mh=0xff, ml=0xff, sh=0x6d, sl=0xf1, max_val=65535 (0xffff), cur_val=28145 (0x6df1)
+VCP code 0xe8 (Manufacturer Specific         ): mh=0xff, ml=0xff, sh=0x6d, sl=0xf1
+"""
+
+UNSUPPORTED = "VCP code 0xe4 (Manufacturer Specific         ): Unsupported feature code\n"
+NO_MONITOR = "No monitor detected on bus /dev/i2c-13\n"
+
+
+class FakeRun:
+    """Stands in for subprocess.run and records the command it was given."""
+
+    def __init__(self, stdout="", stderr="", error=None):
+        self.stdout, self.stderr, self.error = stdout, stderr, error
+        self.args = None
+
+    def __call__(self, args, **kwargs):
+        self.args = args
+        if self.error:
+            raise self.error
+        return subprocess.CompletedProcess(args, 0, self.stdout, self.stderr)
+
+
+def test_parse_detect_skips_the_laptop_panel():
+    assert ddc.parse_detect(DETECT) == [
+        ddc.Display(bus=13, connector="card1-DP-1", manufacturer="DEL", model="DELL U4320Q", serial="C3HXYG3")
+    ]
+
+
+def test_parse_detect_without_output():
+    assert ddc.parse_detect("") == []
+
+
+def test_parse_raw_input_source():
+    value = ddc.parse_raw(RAW_60, 0x60)
+    assert value == ddc.VcpValue(mh=0x00, ml=0x0E, sh=0x11, sl=0x0F)
+    assert value.current == 0x110F
+    assert value.maximum == 14
+
+
+def test_parse_raw_dell_code():
+    assert ddc.parse_raw(RAW_E8, 0xE8).current == 0x6DF1
+
+
+def test_parse_raw_unsupported_code():
+    assert ddc.parse_raw(UNSUPPORTED, 0xE4) is None
+
+
+def test_parse_raw_no_monitor():
+    with pytest.raises(ddc.DdcError, match="No monitor detected"):
+        ddc.parse_raw(NO_MONITOR, 0x60)
+
+
+def test_parse_raw_answer_for_another_code():
+    with pytest.raises(ddc.DdcError, match="asked for VCP E8"):
+        ddc.parse_raw(RAW_60, 0xE8)
+
+
+def test_parse_raw_unexpected_output():
+    with pytest.raises(ddc.DdcError, match="VCP 60: something else"):
+        ddc.parse_raw("something else\n", 0x60)
+
+
+def test_read_runs_one_getvcp():
+    run = FakeRun(stdout=RAW_60)
+    assert ddc.read(13, 0x60, run).current == 0x110F
+    assert run.args == ["ddcutil", "--bus", "13", "getvcp", "60", "--verbose"]
+
+
+def test_read_sees_errors_on_stderr():
+    with pytest.raises(ddc.DdcError):
+        ddc.read(13, 0x60, FakeRun(stderr=NO_MONITOR))
+
+
+def test_detect_runs_ddcutil():
+    run = FakeRun(stdout=DETECT)
+    assert [d.bus for d in ddc.detect(run)] == [13]
+    assert run.args == ["ddcutil", "detect", "--brief"]
+
+
+def test_missing_ddcutil():
+    with pytest.raises(ddc.DdcError, match="not installed"):
+        ddc.detect(FakeRun(error=FileNotFoundError()))
+
+
+def test_ddcutil_timeout():
+    with pytest.raises(ddc.DdcError, match="longer than"):
+        ddc.read(13, 0x60, FakeRun(error=subprocess.TimeoutExpired("ddcutil", ddc.TIMEOUT_S)))
