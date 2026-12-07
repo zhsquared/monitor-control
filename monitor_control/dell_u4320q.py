@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Layouts and window inputs of the Dell U4320Q, decoded from its Dell-only VCP codes.
+
+E9 selects the layout. 60 holds the inputs of windows 1 and 2; E8 packs windows 2, 3 and 4.
+"""
+
+import subprocess
+from dataclasses import dataclass
+
+from . import ddc
+
+MODEL = "DELL U4320Q"
+
+LAYOUT = 0xE9
+INPUTS_1_2 = 0x60
+INPUTS_2_3_4 = 0xE8
+
+# In the order the input drop-downs list them.
+INPUT_NAMES: dict[int, str] = {
+    0x0F: "DisplayPort-1",
+    0x13: "DisplayPort-2",
+    0x11: "HDMI-1",
+    0x12: "HDMI-2",
+    0x1B: "USB-C",
+}
+
+
+@dataclass(frozen=True)
+class Layout:
+    code: int
+    name: str
+    windows: tuple[str, ...]
+
+
+# Labels are listed by window number, not screen position: window 2 sits bottom right in 33
+# and bottom left in 32, and window 3 is bottom right in the quadrants.
+LAYOUTS: tuple[Layout, ...] = (
+    Layout(0x00, "Off", ("Full screen",)),
+    Layout(0x21, "PIP small", ("Full screen", "Small window")),
+    Layout(0x22, "PIP large", ("Full screen", "Large window")),
+    Layout(0x24, "Two side by side", ("Left", "Right")),
+    Layout(0x34, "Three columns", ("Left", "Center", "Right")),
+    Layout(0x33, "Wide on top, two below", ("Top", "Bottom right", "Bottom left")),
+    Layout(0x32, "Tall on the right, two on the left", ("Right", "Bottom left", "Top left")),
+    Layout(0x41, "Four quadrants", ("Top left", "Top right", "Bottom right", "Bottom left")),
+)
+
+_LAYOUTS_BY_CODE = {layout.code: layout for layout in LAYOUTS}
+
+
+@dataclass(frozen=True)
+class State:
+    layout_code: int
+    layout: Layout | None
+    inputs: tuple[int, ...]
+
+
+def layout_for(code: int) -> Layout | None:
+    return _LAYOUTS_BY_CODE.get(code)
+
+
+def input_name(code: int) -> str:
+    return INPUT_NAMES.get(code, f"unknown input {code:02X}")
+
+
+def split_60(value: int) -> tuple[int, int]:
+    """Return the inputs of windows 1 and 2: the low byte, then the high byte."""
+    return value & 0xFF, value >> 8 & 0xFF
+
+
+def split_e8(value: int) -> tuple[int, int, int]:
+    """Return the inputs of windows 2, 3 and 4: 5-bit codes at bits 0, 5 and 10."""
+    return value & 0x1F, value >> 5 & 0x1F, value >> 10 & 0x1F
+
+
+def state_from(e9: int, v60: int, e8: int) -> State:
+    """Decode the layout and the input of each window it shows; an unknown layout keeps all four inputs."""
+    layout = layout_for(e9)
+    window_1, window_2 = split_60(v60)
+    _, window_3, window_4 = split_e8(e8)
+    inputs = (window_1, window_2, window_3, window_4)
+    count = len(layout.windows) if layout else len(inputs)
+    return State(layout_code=e9, layout=layout, inputs=inputs[:count])
+
+
+def read_state(bus: int, run: ddc.Runner = subprocess.run) -> State:
+    values = {code: ddc.read(bus, code, run) for code in (LAYOUT, INPUTS_1_2, INPUTS_2_3_4)}
+    missing = [f"{code:02X}" for code, value in values.items() if value is None]
+    if missing:
+        raise ddc.DdcError(f"the monitor on bus {bus} doesn't support VCP {', '.join(missing)}")
+    return state_from(values[LAYOUT].current, values[INPUTS_1_2].current, values[INPUTS_2_3_4].current)
