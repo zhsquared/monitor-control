@@ -10,7 +10,15 @@ Status: early. The window shows each connected monitor's brightness and contrast
 - PyGObject with GTK 4 and libadwaita 1.4 or later. On Ubuntu 24.04 they come from apt: `sudo apt install python3-gi gir1.2-adw-1`.
 - `ddcutil`, with access to the monitor's I2C bus. On Ubuntu: `sudo apt install ddcutil`.
 
-## Run
+## Install
+
+```
+./install.sh
+```
+
+copies the app to `~/.local/opt/monitor-control-<version>/`, adds `~/.local/bin/monitor-control`, and puts "Monitor Control" with its icon in the app grid; from there it can be pinned to the dock. If the dock shows a gear instead of the icon, log out and back in. Run it again after pulling changes. `./install.sh --uninstall` removes it.
+
+## Run from the clone
 
 ```
 python3 -m monitor_control
