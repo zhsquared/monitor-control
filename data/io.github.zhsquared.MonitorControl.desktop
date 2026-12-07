@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Monitor Control
+Comment=Pick the layout, window inputs, brightness and contrast of a Dell U4320Q
+Exec="@LAUNCHER@"
+Icon=io.github.zhsquared.MonitorControl
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=monitor;display;brightness;contrast;input;PBP;PIP;
+StartupNotify=true
