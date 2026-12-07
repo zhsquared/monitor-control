@@ -2,7 +2,7 @@
 
 A window for Linux that controls a Dell U4320Q monitor the way Dell Display and Peripheral Manager does: pick a picture-by-picture or picture-in-picture layout, then the input for each window, plus brightness and contrast. It talks to the monitor through [ddcutil](https://www.ddcutil.com/).
 
-Status: early. The window shows each connected monitor's brightness and contrast; layouts and window inputs come next.
+Status: early. The window shows each connected monitor's brightness and contrast. For a U4320Q it also picks the layout, the input of each window, and the picture-in-picture size and corner.
 
 ## Requirements
 
